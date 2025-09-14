@@ -1,0 +1,276 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Professional Racing Bar Studio with Audio</title>
+<style>
+body { font-family: Arial, sans-serif; text-align: center; background: #f5f5f5; }
+canvas { background: white; border: 1px solid #ccc; display: block; margin: 20px auto; }
+.controls { margin: 10px; }
+button, input { margin: 5px; padding: 8px 14px; font-size: 14px; cursor: pointer; }
+.image-uploads { margin: 15px auto; width: 80%; text-align: left; }
+.image-uploads div { margin: 5px 0; }
+label { font-weight: bold; margin-right: 10px; }
+</style>
+</head>
+<body>
+<h1>Professional Racing Bar Studio with Audio</h1>
+<div class="controls">
+  <input type="file" id="csvInput" accept=".csv">
+  <input type="number" id="barCountInput" value="10" min="1" max="50" style="width:60px;">
+  <label for="barCountInput">Top Bars</label><br>
+
+  <!-- Speed Slider -->
+  <label for="speedInput">Speed:</label>
+  <input type="range" id="speedInput" min="10" max="100" value="30">
+  <span id="speedValue">30</span> frames/year
+  <span id="secondsPerYear">(~0.5s per year)</span><br>
+
+  <!-- Preset buttons -->
+  <button onclick="setSpeedPreset(15)">Slow</button>
+  <button onclick="setSpeedPreset(30)">Normal</button>
+  <button onclick="setSpeedPreset(60)">Fast</button><br>
+
+  <!-- Audio upload -->
+  <label for="audioInput">Upload Audio:</label>
+  <input type="file" id="audioInput" accept="audio/*"><br>
+
+  <button onclick="startRace()">▶ Play</button>
+  <button onclick="pauseRace()">⏸ Pause</button>
+  <button onclick="downloadVideo()">⬇ Download Video</button>
+</div>
+
+<div id="imageUploadPanel" class="image-uploads"></div>
+
+<canvas id="chartCanvas" width="1200" height="700"></canvas>
+
+<script>
+const canvas = document.getElementById("chartCanvas");
+const ctx = canvas.getContext("2d");
+let data=[], categories=[], years=[];
+let currentFrame=0, totalFrames=0, framesPerYear=30;
+let running=false, recorder, recordedChunks=[];
+const imageCache={};
+const barCountInput=document.getElementById("barCountInput");
+const speedInput=document.getElementById("speedInput");
+const speedValue=document.getElementById("speedValue");
+const secondsPerYearSpan=document.getElementById("secondsPerYear");
+let audio = null;
+
+// Easing function for smooth animation
+function easeOutCubic(t){ return 1-Math.pow(1-t,3); }
+
+// Update seconds per year display
+function updateSecondsPerYear(){
+  const fps = 60;
+  const seconds = (framesPerYear / fps).toFixed(2);
+  secondsPerYearSpan.innerText = `(~${seconds}s per year)`;
+}
+updateSecondsPerYear();
+
+speedInput.addEventListener("input",()=>{
+  framesPerYear=parseInt(speedInput.value);
+  speedValue.innerText = speedInput.value;
+  updateSecondsPerYear();
+});
+
+// Preset buttons
+function setSpeedPreset(value){
+  framesPerYear=value;
+  speedInput.value=value;
+  speedValue.innerText=value;
+  updateSecondsPerYear();
+}
+
+// CSV Handling
+document.getElementById("csvInput").addEventListener("change", handleFile);
+
+function handleFile(evt){
+  const file=evt.target.files[0];
+  const reader=new FileReader();
+  reader.onload=e=>parseCSV(e.target.result);
+  reader.readAsText(file);
+}
+
+function parseCSV(text){
+  const rows=text.trim().split("\n").map(r=>r.split(","));
+  categories=rows[0].slice(1);
+  years=rows.slice(1).map(r=>r[0]);
+  data=rows.slice(1).map(r=>r.slice(1).map(Number));
+  currentFrame=0;
+  totalFrames=(years.length-1)*framesPerYear;
+  setupImageUploadPanel();
+  drawFrame(0);
+}
+
+// Image Upload Panel
+function setupImageUploadPanel(){
+  const panel=document.getElementById("imageUploadPanel");
+  panel.innerHTML="<h3>Upload Images for Categories</h3>";
+  categories.forEach(cat=>{
+    const div=document.createElement("div");
+    div.innerHTML=`<label>${cat}:</label><input type="file" accept="image/*">`;
+    const input=div.querySelector("input");
+    input.addEventListener("change", e=>{
+      const file=e.target.files[0];
+      if(file){
+        const reader=new FileReader();
+        reader.onload=ev=>{
+          const img=new Image();
+          img.src=ev.target.result;
+          imageCache[cat]=img;
+        };
+        reader.readAsDataURL(file);
+      }
+    });
+    panel.appendChild(div);
+  });
+}
+
+// Audio Upload
+document.getElementById("audioInput").addEventListener("change", e=>{
+  const file=e.target.files[0];
+  if(file){
+    const url = URL.createObjectURL(file);
+    if(audio) { audio.pause(); audio=null; }
+    audio = new Audio(url);
+    audio.loop = false;
+  }
+});
+
+// Drawing function
+function drawFrame(frame){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  if(!data.length) return;
+
+  const yearIndex=Math.floor(frame/framesPerYear);
+  const t=(frame%framesPerYear)/framesPerYear;
+  const easeT=easeOutCubic(t);
+
+  const currVals=data[yearIndex];
+  const nextVals=data[Math.min(yearIndex+1,data.length-1)];
+  const interpolated=categories.map((c,i)=>({
+    name:c,
+    value:currVals[i]+(nextVals[i]-currVals[i])*easeT
+  }));
+
+  interpolated.sort((a,b)=>b.value-a.value);
+  const maxVal=Math.max(...interpolated.map(d=>d.value));
+  const barsToShow=Math.min(parseInt(barCountInput.value), interpolated.length);
+
+  const chartTop=100;
+  const chartBottom=canvas.height-50;
+  const availableHeight=chartBottom-chartTop;
+  const barHeight=Math.min(50,(availableHeight/barsToShow)*0.7);
+  const gap=(availableHeight-barHeight*barsToShow)/(barsToShow-1||1);
+
+  // Title
+  ctx.fillStyle="black";
+  ctx.font="bold 28px Arial";
+  ctx.fillText("Professional Racing Bar Studio",20,40);
+
+  // Year text
+  ctx.font="bold 40px Arial";
+  ctx.fillText(years[yearIndex],canvas.width-220,60);
+
+  const chartWidth=canvas.width-200;
+
+  interpolated.slice(0,barsToShow).forEach((d,i)=>{
+    const barWidth=(d.value/maxVal)*(chartWidth-50);
+    const y=chartTop+i*(barHeight+gap);
+
+    // Bar background
+    ctx.fillStyle="#eee";
+    ctx.fillRect(150,y,chartWidth,barHeight);
+
+    // Gradient bar foreground
+    const gradient=ctx.createLinearGradient(150,y,150+barWidth,y);
+    gradient.addColorStop(0,`hsl(${(i*50)%360},70%,60%)`);
+    gradient.addColorStop(1,`hsl(${(i*50+50)%360},70%,50%)`);
+    ctx.fillStyle=gradient;
+    ctx.fillRect(150,y,barWidth,barHeight);
+
+    // Image moving with bar tip
+    if(imageCache[d.name]){
+      const imgHeight=barHeight*0.9;
+      const imgWidth=imgHeight;
+      const imgX=150+barWidth-imgWidth-2;
+      ctx.drawImage(imageCache[d.name],imgX,y+(barHeight-imgHeight)/2,imgWidth,imgHeight);
+    }
+
+    // Category label left
+    ctx.fillStyle="black";
+    ctx.font="18px Arial";
+    ctx.textAlign="left";
+    ctx.fillText(d.name,160,y+barHeight/2+6);
+
+    // Value dynamically after bar end
+    ctx.textAlign="left";
+    const valueX = 150 + barWidth + 5;
+    ctx.fillText(Math.round(d.value), valueX, y+barHeight/2+6);
+  });
+}
+
+// Animation step
+function step(){
+  if(!running) return;
+  drawFrame(currentFrame);
+  currentFrame++;
+  totalFrames=(years.length-1)*framesPerYear;
+  if(currentFrame>totalFrames){ running=false; stopRecording(); if(audio) audio.pause(); return; }
+  requestAnimationFrame(step);
+}
+
+// Start / Pause / Recording
+function startRace(){
+  if(!data.length){ alert("Upload a CSV first!"); return; }
+  if(!running){
+    running=true;
+    if(audio){ audio.currentTime=0; audio.play(); }
+    startRecording();
+    step();
+  }
+}
+
+function pauseRace(){ 
+  running=false; 
+  stopRecording(); 
+  if(audio) audio.pause();
+}
+
+// Recording with audio
+function startRecording(){
+  recordedChunks=[];
+  const canvasStream = canvas.captureStream(60);
+  let combinedStream = canvasStream;
+
+  if(audio){
+    const audioStream = audio.captureStream();
+    combinedStream = new MediaStream([
+      ...canvasStream.getVideoTracks(),
+      ...audioStream.getAudioTracks()
+    ]);
+  }
+
+  recorder = new MediaRecorder(combinedStream,{mimeType:"video/webm"});
+  recorder.ondataavailable=e=>{ if(e.data.size>0) recordedChunks.push(e.data); };
+  recorder.start();
+}
+
+function stopRecording(){
+  if(recorder && recorder.state!=="inactive") recorder.stop();
+}
+
+function downloadVideo(){
+  const blob=new Blob(recordedChunks,{type:"video/webm"});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");
+  a.href=url;
+  a.download="racing-bar-with-audio.webm";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+</script>
+</body>
+</html>
